@@ -94,7 +94,7 @@ function gradientOffFor(sku) {
  * ========================================================================== */
 
 export function Name()            { return "Govee Custom"; }
-export function Version()         { return "1.0.1"; }
+export function Version()         { return "1.0.3"; }
 export function Type()            { return "network"; }
 export function Publisher()       { return "Custom"; }
 export function Size()            { return [1, 1]; }
@@ -112,7 +112,7 @@ export function ControllableParameters() {
           "type": "combobox", "values": ["Turn device off", "Release control"],
           "default": "Turn device off" },
         { "property": "reArmSeconds", "group": "settings", "label": "Re-arm interval (s)",
-          "type": "combobox", "values": ["2", "4", "8"], "default": "4" }
+          "type": "combobox", "values": ["Disabled", "2", "4", "8"], "default": "Disabled" }
     ];
 }
 
@@ -149,8 +149,14 @@ export function Initialize() {
 
     buildLayout(dev.ledCount);
     device.setSize([dev.ledCount, 1]);
-    device.setLedNames(dev.ledNames);
-    device.setLedPositions(dev.ledPositions);
+    // Use supported layout API where available; never block network startup.
+    try {
+        if (typeof device.SetLedNames === "function") device.SetLedNames(dev.ledNames);
+        else if (typeof device.setLedNames === "function") device.setLedNames(dev.ledNames);
+        if (typeof device.SetLedPositions === "function") device.SetLedPositions(dev.ledPositions);
+        else if (typeof device.setLedPositions === "function") device.setLedPositions(dev.ledPositions);
+    } catch (e) { device.log("[GoveeCustom] layout warning: " + e.message); }
+    device.log("[GoveeCustom] patched initialization 1.0.3");
 
     // Own send-only socket for this device instance. Bind to a stable, unique
     // high port derived from the device IP so multiple devices don't collide
@@ -189,8 +195,8 @@ export function Render() {
 
     // Heartbeat re-arm: keeps the device in streaming mode and recovers
     // automatically after an app update / power blip. No status reply needed.
-    const reArmMs = (parseInt(reArmSeconds) || 4) * 1000;
-    if (now - dev.lastArm > reArmMs) armDevice(now, false);
+    const reArmMs = parseInt(reArmSeconds, 10) * 1000;
+    if (reArmMs > 0 && now - dev.lastArm > reArmMs) armDevice(now, false);
 
     // Sample the SignalRGB canvas per zone.
     const colors = [];
@@ -228,7 +234,7 @@ function armDevice(now, force) {
     sendCmd({ msg: { cmd: "turn", data: { value: 1 } } });
     if (dev.protocol !== PROTO_SOLID) {
         sendCmd(razerModeCommand(true)); // enable DreamView/Razer streaming
-        dev.razerArmed = true;
+        dev.razerArmed = !!dev.sock;
     } else if (force) {
         sendCmd(razerModeCommand(false)); // solid mode: make sure streaming is off
         dev.razerArmed = false;
@@ -264,10 +270,11 @@ function sendStream(colors) {
 function sendSolid(c) {
     const key = c[0] + "," + c[1] + "," + c[2];
     if (key === dev.lastSolid) return true; // only send on change
-    dev.lastSolid = key;
-    return sendCmd({ msg: { cmd: "colorwc", data: {
+    const ok = sendCmd({ msg: { cmd: "colorwc", data: {
         color: { r: c[0], g: c[1], b: c[2] }, colorTemInKelvin: 0
     } } });
+    if (ok) dev.lastSolid = key;
+    return ok;
 }
 
 function xor(bytes) {
@@ -279,8 +286,8 @@ function xor(bytes) {
 function sendCmd(obj) {
     if (!dev.sock || !dev.ip) return false;
     try {
-        dev.sock.write(obj, dev.ip, PORT_CMD);
-        return true;
+        const result = dev.sock.write(obj, dev.ip, PORT_CMD);
+        return result !== false;
     } catch (e) {
         device.log("[GoveeCustom] send failed: " + e.message);
         return false;
